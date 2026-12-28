@@ -1,0 +1,55 @@
+name: App
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: app
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+jobs:
+  compilar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Revisar que la pantalla abra
+        run: .github/revisar.sh
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: gradle -p android assembleRelease --stacktrace
+      - run: mkdir apk && cp android/app/build/outputs/apk/release/*.apk apk/MiSalon.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: apk }
+  probar:
+    needs: compilar
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: apk }
+      - name: Acelerar el emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 34, arch: x86_64, target: google_apis, profile: pixel_4, disable-animations: true, script: bash .github/emulador.sh }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: capturas, path: salida }
+  publicar:
+    needs: probar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apk, path: apk }
+      - run: |
+          gh release view app >/dev/null 2>&1 || gh release create app --target "$GITHUB_SHA" --title "Mi Salón" --notes "Descarga MiSalon.apk e instálalo. La app busca sola las pantallas nuevas."
+          gh release upload app apk/MiSalon.apk --clobber
+          gh release upload app pantalla/index.html --clobber
